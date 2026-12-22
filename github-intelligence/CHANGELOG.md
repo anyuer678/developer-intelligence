@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Fixed
+- pgi sync：`_get()` 对 `URLError`/`TimeoutError` 等瞬时网络错误做短退避重试（`NET_SLEEP_S`，与 `_retries` 参数对齐），重试耗尽后仍抛 `SyncError`
+
 ## [0.0.1a0] - 2026-08-26
 
 ### Added
