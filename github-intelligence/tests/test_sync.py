@@ -192,3 +192,78 @@ def test_upsert_commit_is_my_commit():
         import os
 
         os.unlink(path)
+
+
+def _fake_response(payload: dict):
+    import io
+
+    class _Resp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    return _Resp(json.dumps(payload).encode("utf-8"))
+
+
+def test_get_retries_network_error(monkeypatch):
+    """_get 对 URLError 做短退避重试，重试成功后返回数据。"""
+    import urllib.error
+
+    from pgi import sync as sync_mod
+
+    calls = []
+    sleeps = []
+
+    def fake_urlopen(req, timeout=15):
+        calls.append(req.full_url)
+        if len(calls) == 1:
+            raise urllib.error.URLError("temporary failure in name resolution")
+        return _fake_response({"ok": True})
+
+    monkeypatch.setattr(sync_mod.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(sync_mod.time, "sleep", lambda s: sleeps.append(s))
+    assert sync_mod._get("https://api.github.com/user", "tok") == {"ok": True}
+    assert len(calls) == 2
+    assert sleeps == [sync_mod.NET_SLEEP_S]
+
+
+def test_get_network_error_exhausts_retries(monkeypatch):
+    """重试次数耗尽后仍抛 SyncError。"""
+    import urllib.error
+
+    from pgi import sync as sync_mod
+
+    calls = []
+
+    def fake_urlopen(req, timeout=15):
+        calls.append(req.full_url)
+        raise urllib.error.URLError("connection reset by peer")
+
+    monkeypatch.setattr(sync_mod.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(sync_mod.time, "sleep", lambda s: None)
+    import pytest
+
+    with pytest.raises(sync_mod.SyncError, match="网络错误"):
+        sync_mod._get("https://api.github.com/user", "tok")
+    assert len(calls) == 2
+
+
+def test_get_timeout_retries_then_raises(monkeypatch):
+    """TimeoutError 同样走短退避重试。"""
+    from pgi import sync as sync_mod
+
+    calls = []
+    sleeps = []
+
+    def fake_urlopen(req, timeout=15):
+        calls.append(req.full_url)
+        if len(calls) == 1:
+            raise TimeoutError("timed out")
+        return _fake_response([1, 2])
+
+    monkeypatch.setattr(sync_mod.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(sync_mod.time, "sleep", lambda s: sleeps.append(s))
+    assert sync_mod._get("https://api.github.com/x", "") == [1, 2]
+    assert sleeps == [sync_mod.NET_SLEEP_S]

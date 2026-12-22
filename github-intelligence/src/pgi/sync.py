@@ -23,6 +23,7 @@ from pgi import ids
 
 API_BASE = "https://api.github.com"
 RATE_SLEEP_S = 60  # 限流后等待（单位：秒）
+NET_SLEEP_S = 2  # 网络瞬断后短退避（单位：秒）
 
 
 class SyncError(RuntimeError):
@@ -38,7 +39,8 @@ def _token() -> str:
 
 
 def _get(url: str, token: str, _retries: int = 1) -> Any:
-    """GET JSON；限流（403/429 且配额耗尽）时等待 RATE_SLEEP_S 后重试，其余错误抛 SyncError。"""
+    """GET JSON；限流（403/429 且配额耗尽）时等待 RATE_SLEEP_S 后重试，
+    网络瞬断（URLError/TimeoutError）时短退避 NET_SLEEP_S 后重试，其余错误抛 SyncError。"""
     req = urllib.request.Request(url, headers={"Accept": "application/vnd.github.v3+json"})
     if token:
         req.add_header("Authorization", f"Bearer {token}")
@@ -57,8 +59,13 @@ def _get(url: str, token: str, _retries: int = 1) -> Any:
         if exc.code == 404:
             raise SyncError(f"资源不存在（404）：{url}")
         raise SyncError(f"GitHub API 错误（{exc.code}）")
-    except urllib.error.URLError as exc:
-        raise SyncError(f"网络错误: {exc.reason}")
+    except (urllib.error.URLError, TimeoutError) as exc:
+        reason = getattr(exc, "reason", exc)
+        if _retries > 0:
+            print(f"  [WARN] 网络错误，等待 {NET_SLEEP_S}s 后重试: {reason}", file=sys.stderr)
+            time.sleep(NET_SLEEP_S)
+            return _get(url, token, _retries - 1)
+        raise SyncError(f"网络错误: {reason}")
 
 
 def _paginate(url: str, token: str, per_page: int = 100, max_pages: int = 10) -> list[Any]:
